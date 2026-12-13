@@ -12,19 +12,8 @@ require aesop from git "https://github.com/leanprover-community/aesop" @ "v4.35.
 
 require proofwidgets from git "https://github.com/leanprover-community/ProofWidgets4" @ "df72b022e558978a1c50264cfc4d7fec86fa8e04"
 
-package veil where
-  preferReleaseBuild := true
-  releaseRepo := "https://github.com/verse-lab/veil"
-  extraDepTargets := #[`fetchRelease]
-
-/-- Lake fetches dependency releases automatically; do the same for a fresh root checkout. -/
-target fetchRelease pkg : Unit := do
-  let job ← if pkg.isRoot && (← getTryCache) && !(← pkg.buildDir.pathExists) then
-    pkg.optBuildCache.fetch
-  else
-    pure (Job.pure true)
-  -- Fetching a cache must not change module hashes between root/dependency builds.
-  job.mapM fun _ => setTrace nilTrace
+-- Build the patched sources. Upstream release archives predate the fork changes.
+package veil
 
 -- Widget build configuration (adapted from ProofWidgets)
 def widgetDir : FilePath := "widget"
