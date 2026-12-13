@@ -489,7 +489,12 @@ proof stub into the editor, where you can prove it interactively using Lean
 tactics. The resulting theorem is registered with `@[veil]`, which makes
 `#check_invariants` use it to discharge that verification condition.
 
-For induction VCs, inserted stubs use a compact proof command:
+This branch prints the full `@[veil]` induction theorem by default so that
+proof tools can copy the goal to a separate Lean file. To get the compact
+command shown below, set `set_option veil.verifier.goalCommandStubs true`
+before checking the invariants. Use `set_option veil.verifier.maxParallelDischargers 4`
+to bound concurrent dischargers in the Lean process. The default of zero
+uses the available core count.
 
 ```lean
 prove_veil_invariant_goal keep inv using wp by

@@ -74,6 +74,18 @@ Options follow the theory, e.g.
 The `#model_check` docstring describes `fingerprintType` and `seenSet` in
 detail.
 
+Use `set_option veil.modelChecker.maxThreads 4` before a check to limit the
+threads used by the nested Lake build, its compiled checker, and the default
+search configuration. Zero keeps the default. An explicit `parallelCfg` still
+determines how many search tasks to create.
+
+A command elaborator can observe the typed result of an explicit
+`#model_check interpreted` with `Veil.elabModelCheckWithObservation`. Supply
+a projection to `Option Json` and a fresh reference, then join the command's
+snapshot tasks before reading the reference. An interrupted check may produce
+no result. Build-only and IR-only commands cannot provide an observation.
+See [the observation regression](../VeilTest/Regression/InterpretedObservation.lean).
+
 ### Theory Assumptions
 
 Before exploring, the checker evaluates the module's `assumption`s on the given
