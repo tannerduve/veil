@@ -80,6 +80,8 @@ def elabModuleDeclaration : CommandElab := fun stx => do
     elabVeilCommand $ ← `(open Veil)
     elabVeilCommand $ ← `(open scoped Veil.Action.DoElab Veil.TermReduce)
     overrideLeanDefaults
+    -- Backend lookups use absolute names, including the enclosing namespaces.
+    let name ← getCurrNamespace
     -- Generated declarations form the reusable API of a Veil module. Scope these
     -- defaults to its namespace, so `end` restores the surrounding Lean defaults.
     let exposeAttr ← `(Parser.Term.attrInstance| expose)

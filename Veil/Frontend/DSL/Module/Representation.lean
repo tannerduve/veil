@@ -407,7 +407,7 @@ deriving Inhabited
 def DerivedDefinition.declarationKind (dd : DerivedDefinition) : DeclarationKind := .derivedDefinition dd.kind dd.derivedFrom
 
 structure Module where
-  /-- The name of the module -/
+  /-- The fully qualified namespace of the module's generated declarations. -/
   name : Name
   /-- The parameters of the module -/
   parameters : Array Parameter
