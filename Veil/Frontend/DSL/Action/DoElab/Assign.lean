@@ -295,22 +295,23 @@ private def checkStateTargetTypeAscription (component : StateComponent)
 /-- Elaborate each non-capitalized index once (at statement scope) and bind it
 to an implementation-detail `let`. This ensures that in `r N (f N) := v`, the
 `N` at which `f N` is evaluated is NOT the universal binder introduced by the
-capital. -/
+capital. An index with a type in `domains` is elaborated against it, so that an
+overloaded name (enum constructor `read` vs. `MonadReader.read`) resolves. -/
 private partial def withPinnedTargetArgs (target : Target)
     (caps : Array (Option Name)) (i : Nat)
-    (k : Target → DoElabM Expr) : DoElabM Expr := do
+    (k : Target → DoElabM Expr) (domains : Array Term := #[]) : DoElabM Expr := do
   if i < target.args.size then
     if caps[i]!.isSome then
-      withPinnedTargetArgs target caps (i + 1) k
+      withPinnedTargetArgs target caps (i + 1) k domains
     else
       let arg := target.args[i]!
-      let value ← Term.elabTerm arg none
+      let value ← Term.elabTerm arg (← domains[i]?.mapM (Term.elabType ·))
       let ty ← inferType value
       let name ← mkFreshUserName
         (mkVeilImplementationDetailName <| Name.mkSimple s!"index_{i}")
       mapLetDecl name ty value (kind := .implDetail) fun _ =>
         withPinnedTargetArgs { target with args := target.args.set! i (mkIdent name) }
-          caps (i + 1) k
+          caps (i + 1) k domains
   else
     k target
 
@@ -406,7 +407,7 @@ run, pinning the fixed indices first. -/
 private def elabAnalyzedStateAssignment (mod : Module) (component : StateComponent)
     (target : Target) (caps : Array (Option Name)) (rhs : Term)
     (ref : Syntax) (dec : DoElemCont) : DoElabM Expr :=
-  withPinnedTargetArgs target caps 0 fun target =>
+  withPinnedTargetArgs target caps 0 (domains := component.domainTerms) fun target =>
     elabPinnedStateAssignment mod component target caps rhs ref dec
 
 private def elabStateAssignment (ctx : Context) (component : StateComponent)
