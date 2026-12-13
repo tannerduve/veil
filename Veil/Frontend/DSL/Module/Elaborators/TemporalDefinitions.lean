@@ -153,7 +153,8 @@ Tried before the plain reading of `[ltl| …]` (`Lasso.elabLtlAtom`), to which i
 @[term_elab Lasso.ltlFormula] def elabModuleLtlAtom : TermElab := fun stx expectedType? => do
   unless veil.temporal.moduleAtoms.get (← getOptions) do throwUnsupportedSyntax
   let mod ← getCurrentModule
-  let (th, st) := (mkIdent `th, mkIdent `st)
+  -- Names of Veil's own, which no quantifier of the formula can capture
+  let (th, st) := (mkVeilImplementationDetailIdent `th, mkVeilImplementationDetailIdent `st)
   let statePredicate (targets : List (TheoryAndStateTermTemplateArgKind × Term × Bool)) (t : Term) := do
     let body ← mod.withTheoryAndStateTermTemplate targets (some (← `(Prop))) (fun _ _ => `(uqc% ($t:term)))
     -- The constructor does not take the field's default, so `name` is given explicitly
