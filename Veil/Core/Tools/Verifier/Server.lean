@@ -83,6 +83,47 @@ deriving Inhabited
 
 initialize dispatcher : Std.Mutex DispatcherState ← Std.Mutex.new {}
 
+register_option veil.verifier.maxParallelDischargers : Nat := {
+  defValue := 0
+  descr := "The most verification-condition dischargers this Lean process runs at once, each \
+    on a thread of its own, counting those of every specification owner and those a verifier \
+    reset cancelled that are still running. 0 means the number of cores (`LEAN_NUM_THREADS` \
+    if set). A check uses the value in force where it is written."
+}
+
+/-- The bound the latest check requested (`veil.verifier.maxParallelDischargers`). -/
+initialize maxParallelDischargers : IO.Ref Nat ← IO.mkRef 0
+
+/-- What an asynchronous request waits for: the VCs matching `filter` in manager
+generation `managerId` of `owner` to be done, as `read` (the requester's projection,
+with its interactive proofs) sees them, or that generation to be replaced, or the
+owner to be cancelled. The dispatcher resolves `done` then, so the request holds no
+thread while it waits; cancelling the request resolves it too, and the next wake
+pass drops it. -/
+structure DoneWaiter where
+  owner : VCManagerEnvironment
+  managerId : ManagerId
+  filter : VCMetadata → Bool
+  read : BaseIO (VCManager VCMetadata SmtResult)
+  done : IO.Promise Unit
+
+initialize doneWaiters : Std.Mutex (Array DoneWaiter) ← Std.Mutex.new #[]
+
+/-- Resolve the waiters whose wait is over. Call it holding the dispatcher lock and
+no owner lock, after every change to a manager: `read` takes the owner's lock. -/
+private def wakeDoneWaitersLocked : BaseIO Unit := do
+  let ready ← doneWaiters.atomically fun ref => do
+    let mut ready := #[]
+    let mut waiting := #[]
+    for w in ← ref.get do
+      let over ← if (← w.done.isResolved) || (← w.owner.cancelTk.isSet) then pure true else do
+        let mgr ← w.read
+        pure (mgr._managerId != w.managerId || mgr.isDoneFiltered w.filter)
+      if over then ready := ready.push w else waiting := waiting.push w
+    ref.set waiting
+    return ready
+  for w in ready do w.done.resolve ()
+
 private def newManagerLocked (ref : IO.Ref DispatcherState) : BaseIO (VCManager VCMetadata SmtResult) := do
   let st ← ref.get
   ref.set { st with nextId := st.nextId + 1 }
@@ -97,8 +138,10 @@ private def fillOwnerLocked (pool : IO.Ref DispatcherState) (owner : VCManagerEn
   if ← owner.cancelTk.isSet then
     mgr.cancelAllDischargers
     return false
-  let numCores ← getNumCores
-  let ready := mgr.readyTasks.take (numCores - (← pool.get).physicalTasks.size)
+  let bound ← match ← maxParallelDischargers.get with
+    | 0 => getNumCores
+    | n => pure n
+  let ready := mgr.readyTasks.take (bound - (← pool.get).physicalTasks.size)
   for (vc, discharger) in ready do
     let discharger' ← discharger.run
     if let some task := discharger'.task then
@@ -147,6 +190,7 @@ private def handleNotificationLocked (pool : IO.Ref DispatcherState)
     let currentId ← owner.manager.atomically fun ref => return (← ref.get)._managerId
     if currentId != id || !(← fillOwnerLocked pool owner) then
       pool.modify fun st => { st with owners := st.owners.erase id }
+  wakeDoneWaitersLocked
 
 
 private def handleNotification (notification : ManagerNotification VCMetadata SmtResult) : BaseIO Unit := do
@@ -192,6 +236,8 @@ def startAll : CommandElabM Unit := do
   applyCurrentRequest (.startAll managerId)
 
 private def requestFiltered (filter : VCMetadata → Bool) : CommandElabM ManagerId := do
+  -- A check uses the discharger bound in force where it is written.
+  maxParallelDischargers.set (veil.verifier.maxParallelDischargers.get (← getOptions))
   let managerId ← currentManagerId
   applyCurrentRequest (.startFiltered managerId filter)
   return managerId
@@ -317,7 +363,7 @@ private def awaitFilteredWithLogging (managerId : ManagerId) (filter : VCMetadat
 
 /-- Start VCs matching the filter and run the callback asynchronously when done.
 Uses `wrapAsyncAsSnapshot` so that errors from the callback are reported to the user.
-This task also polls for discharger tasks from the manager and registers them with
+When the VCs are done, it also registers the manager's discharger tasks with
 `logSnapshotTask`, enabling profiler trace propagation.
 Returns the requested generation so widget consumers use the same generation as
 the observer, even if the manager is reset before widget construction.
@@ -325,12 +371,23 @@ Note: Widget display does not work in the callback since it runs in an async con
 def runFilteredAsyncWithManagerId (filter : VCMetadata → Bool)
     (callback : VerificationResults VCMetadata SmtResult → CommandElabM Unit) : CommandElabM ManagerId := do
   let managerId ← requestFiltered filter
+  -- Register the waiter, then check it once: every later change to the manager goes
+  -- through the dispatcher, which wakes waiters then. Cancelling the request or its
+  -- owner starts the request's task too, which then stops at once.
+  let owner ← getVCManagerOwner
+  let done ← IO.Promise.new
+  let read ← captureVCManager
+  doneWaiters.atomically fun ws => ws.modify (·.push { owner, managerId, filter, read, done })
+  liftM <| dispatcher.atomically fun _ => wakeDoneWaitersLocked
   let cancelTk ← IO.CancelToken.new
+  cancelTk.onSet (done.resolve ())
+  owner.cancelTk.onSet (done.resolve ())
   let wrappedTask ← Command.wrapAsyncAsSnapshot (fun () => do
     let results ← awaitFilteredWithLogging managerId filter
     liftCoreM Core.checkInterrupted
     callback results) cancelTk
-  let task ← (wrappedTask ()).asTask (prio := .dedicated)
+  -- Runs once `done` resolves; until then the request holds no thread.
+  let task ← BaseIO.mapTask (t := done.result?) (prio := .dedicated) fun _ => wrappedTask ()
   Command.logSnapshotTask { stx? := none, cancelTk? := cancelTk, task := task }
   return managerId
 

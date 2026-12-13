@@ -106,6 +106,9 @@ conditions are. -/
 def displayStreamingResults (atStx : Syntax)
     (getter : CoreM (VerificationResults VCMetadata SmtResult × StreamingStatus))
     (optionStx? : Option Syntax := none) : CommandElabM Unit := do
+  -- Only the language server shows widgets; outside it, the thread that drives this one
+  -- would poll until the work it reports on finishes, for nothing.
+  unless Lean.Elab.inServer.get (← getOptions) do return
   let (theoremInsertPos, documentUri) ← getTheoremInsertInfo
   let optionInsertPos ← optionStx?.mapM getOptionInsertPos? <&> Option.join
   let html ← liftCoreM <| ProofWidgets.mkRefreshComponentM (.text "Loading...")

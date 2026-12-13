@@ -305,6 +305,9 @@ private partial def runTraceRefreshStep (owner : VCManagerEnvironment) (getManag
 /-- Display a streaming widget for trace verification that shows the TraceDisplayViewer when done. -/
 private def displayTraceStreamingResults (stx : Syntax) (managerId : ManagerId) (isExpectedSat : Bool)
     (vcName : Name) (vcFilter : VCMetadata → Bool) : CommandElabM Unit := do
+  -- Only the language server shows widgets; outside it, the thread that drives this one
+  -- would poll until the work it reports on finishes, for nothing.
+  unless Lean.Elab.inServer.get (← getOptions) do return
   let owner ← Verifier.getVCManagerOwner
   let getManager ← Verifier.captureVCManager
   let html ← Veil.keyedPerElaboration (← liftCoreM <| mkRefreshComponentM (.text traceLoadingMessage)

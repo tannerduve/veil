@@ -685,6 +685,9 @@ def mkProgressWidget (instanceId : Nat) : CoreM Html := do
 /-- Display a streaming progress widget at the given syntax. The command elaborator publishes it
 with `withStreamingInfo`, since its final info tree is complete only once the run ends. -/
 def displayStreamingProgress (atStx : Syntax) (instanceId : Nat) : CommandElabM Unit := do
+  -- Only the language server shows widgets; outside it, the thread that drives this one
+  -- would poll until the work it reports on finishes, for nothing.
+  unless Lean.Elab.inServer.get (← getOptions) do return
   let html ← liftCoreM (mkProgressWidget instanceId)
   displayWidget atStx (← Veil.keyedPerElaboration html)
 

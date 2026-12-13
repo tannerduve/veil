@@ -110,11 +110,9 @@ private def run : CommandElabM Unit := do
     cleanupObserver.set (some observer)
     modify fun st => { st with snapshotTasks := old }
     -- The real waiter consumes this sentinel on entering its polling loop.
-    -- Cancel only after that event, rather than relying on task scheduling.
-    let deadline := (← IO.monoMsNow) + 10000
-    while !(← managerLoopErrors.get).isEmpty do
-      if (← IO.monoMsNow) > deadline then throwError "observer never began polling"
-      IO.sleep 1
+    -- A pending asynchronous request holds no thread, so its
+    -- observer has not started; cancelling it starts it, and it then stops at once.
+    check failures (!(← managerLoopErrors.get).isEmpty) "pending observer started polling"
     observer.cancelRec
     let exited ← awaitTask "canceled observer" observer.task
     check failures exited.isSome "canceled observer kept polling"

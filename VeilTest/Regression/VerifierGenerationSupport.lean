@@ -113,7 +113,12 @@ def staleWait (asynchronous : Bool) (replacement : Nat) : CommandElabM Unit := d
     let some observer := (← get).snapshotTasks[0]? | throwError "missing observer task"
     cleanup.set (some observer)
     modify fun st => { st with snapshotTasks := savedSnapshots }
-    await "actual waiter poll entry" do return (← managerLoopErrors.get).isEmpty
+    if asynchronous then
+      -- An asynchronous request holds no thread while it waits;
+      -- its observer starts only once its generation is replaced.
+      check (!(← managerLoopErrors.get).isEmpty) "pending asynchronous waiter started polling"
+    else
+      await "actual waiter poll entry" do return (← managerLoopErrors.get).isEmpty
     let _ ← fresh (if replacement == 0 then #[] else #[`replacement]) (replacement == 1)
     await "stale observer termination" (IO.hasFinished observer.task)
     discard <| IO.wait observer.task
