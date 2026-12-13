@@ -227,13 +227,29 @@ private def verifyBinaryExists (buildFolder : System.FilePath) (instanceId : Nat
   ModelChecker.Concrete.finishProgress instanceId (errorJson s!"Binary not found at {binPath}")
   return none
 
-/-- Run the compiled binary and return its JSON result if completed. -/
-private def runBinaryForJson (binPath : System.FilePath) (args : Array String)
+/-- The process that runs a compiled check's binary at `binPath` with `args`: `LEAN_NUM_THREADS` is
+the bound `veil.modelChecker.maxThreads` sets in `opts`, when it sets one (`modelCheckerThreadsEnv`),
+so that the binary sizes its task pool by the bound. -/
+def compiledBinaryProcess (opts : Options) (binPath : System.FilePath) (args : Array String) :
+    BaseIO IO.Process.SpawnArgs := do
+  return { cmd := binPath.toString, args, env := ← modelCheckerThreadsEnv opts }
+
+/-- The process of the nested `lake` that builds a compiled check's binary from `sourcePath` in
+`buildFolder` (`veilModelCheckBuild`): `LEAN_NUM_THREADS` is the bound `veil.modelChecker.maxThreads`
+sets in `opts`, when it sets one (`modelCheckerThreadsEnv`), so that the `lake` runs at most that
+many jobs at once. -/
+def modelCheckBuildProcess (opts : Options) (lake sourcePath buildFolder : System.FilePath) :
+    BaseIO IO.Process.SpawnArgs := do
+  return { cmd := lake.toString,
+           args := #["script", "run", "veilModelCheckBuild", sourcePath.toString, buildFolder.toString],
+           env := ← modelCheckerThreadsEnv opts }
+
+/-- Run the compiled binary as `process` (`compiledBinaryProcess`) and return its JSON result if
+completed. -/
+private def runBinaryForJson (process : IO.Process.SpawnArgs)
     (instanceId : Nat) (cancelToken : IO.CancelToken) : IO (Option Json) := do
   ModelChecker.Concrete.updateStatus instanceId "Running compiled binary..."
-  let child ← IO.Process.spawn {
-    cmd := binPath.toString, args,
-    stdin := .piped, stdout := .piped, stderr := .piped }
+  let child ← IO.Process.spawn { process with stdin := .piped, stdout := .piped, stderr := .piped }
   -- Read stderr for progress updates
   let stderrAccum ← IO.mkRef ""
   let stderrTask ← IO.asTask (prio := .dedicated) do
@@ -352,7 +368,8 @@ private def runBinaryAndLogResult (ctx : ExecutionContext) (buildFolder : System
   let args := match handoffState with
     | some state => args ++ #["--handoff-state", state.compress]
     | none => args
-  let some json ← runBinaryForJson binPath args ctx.instanceId ctx.cancelToken | return
+  let process ← compiledBinaryProcess (← getOptions) binPath args
+  let some json ← runBinaryForJson process ctx.instanceId ctx.cancelToken | return
   ModelChecker.Compilation.markRegistryFinished sourceFile command commandId buildFolder
   finishWithResult ctx json
 
@@ -382,6 +399,7 @@ private def compileModel (sourceFile : String) (callExpr : Term)
   let buildFolder ← ModelChecker.Compilation.generateBuildFolderName sourceFile command cCode imports
   let lake ← ModelChecker.Compilation.getLakeExecutable
   let sourcePath := (← IO.currentDir) / sourceFile
+  let buildProcess ← modelCheckBuildProcess (← getOptions) lake sourcePath buildFolder
   ModelChecker.Compilation.markRegistryInProgress sourceFile command commandId instanceId buildFolder
   let result? ← ModelChecker.Compilation.withBuildLock (← ModelChecker.Compilation.getBuildBaseDir) cancelToken
       (isCurrent := ModelChecker.Compilation.stillCurrentCont sourceFile command commandId instanceId (pure ())) do
@@ -392,7 +410,7 @@ private def compileModel (sourceFile : String) (callExpr : Term)
       sourceFile
       command
       commandId
-      { cmd := lake.toString, args := #["script", "run", "veilModelCheckBuild", sourcePath.toString, buildFolder.toString] }
+      buildProcess
       instanceId cancelToken
       (fun elapsedMs => ModelChecker.Concrete.updateCompilationElapsed instanceId elapsedMs)
       (fun line isError elapsedMs => ModelChecker.Concrete.updateCompilationLog instanceId elapsedMs line isError)

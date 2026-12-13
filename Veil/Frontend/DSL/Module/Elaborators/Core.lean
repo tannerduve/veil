@@ -521,6 +521,12 @@ structure ModelCheckerConfig where
 /-- Default threshold for parallelizing model checking subtasks. -/
 def defaultThresholdToParallel : Nat := 20
 
+/-- The parallel configuration of a `#model_check` that gives none and is not sequential: its search
+split into `modelCheckerThreads` sub-tasks, the core count or the bound `veil.modelChecker.maxThreads`
+sets in `opts`. -/
+def defaultParallelConfig (opts : Options) : BaseIO ModelChecker.ParallelConfig := do
+  return { numSubTasks := ← modelCheckerThreads opts, thresholdToParallel := defaultThresholdToParallel }
+
 declare_command_config_elab elabModelCheckerConfig ModelCheckerConfig
 
 /-- Frontend configuration for `#model_check`, retaining the fingerprint type and the seen set's
@@ -892,7 +898,7 @@ def elabModelCheck : CommandElab :=
     let parallelCfg ← match config.sequential, config.parallelCfg with
       | true, _ => pure none
       | false, some cfg => pure (some cfg)
-      | false, none => pure (some { numSubTasks := ← getNumCores, thresholdToParallel := defaultThresholdToParallel })
+      | false, none => pure (some (← defaultParallelConfig (← getOptions)))
     let callExpr ← mkModelCheckerCall ecctx.executable config commandCfg.fingerprintType commandCfg.seenSet ecctx.instantiation ecctx.theory
     return (callExpr, parallelCfg)
 
