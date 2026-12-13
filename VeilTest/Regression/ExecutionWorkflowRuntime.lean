@@ -249,9 +249,10 @@ run_cmd do
       | .liveness _ => .liveness { propertiesChecked := 1, numProperties := 3, currentProperty := "progress" }
     let first : Progress := { details := workerDetails, elapsedMs := 10 }
     let last : Progress := { first with elapsedMs := 20 }
-    let result ← ExecutionWorkflow.runBinaryForJson "/bin/sh"
+    let worker ← ExecutionWorkflow.compiledBinaryProcess {} "/bin/sh"
       #["-c", "printf '%s\n' \"$1\" \"$2\" >&2; printf '%s\n' \"$3\"", "worker",
-        (toJson first).compress, (toJson last).compress, verdict.compress] id token
+        (toJson first).compress, (toJson last).compress, verdict.compress]
+    let result ← ExecutionWorkflow.runBinaryForJson worker id token
     expect "the worker's JSON verdict must be returned" (result == some verdict)
     let progress ← getProgress id
     expect "worker progress must retain the parent's successful compilation" <|
@@ -272,8 +273,9 @@ run_cmd do
 #eval do
   let (id, token) ← allocProgressInstance (.simulation {})
   let failure : Option String ← try
-    discard <| ExecutionWorkflow.runBinaryForJson "/bin/sh"
-      #["-c", "printf 'native worker failed\n' >&2; exit 7"] id token
+    let worker ← ExecutionWorkflow.compiledBinaryProcess {} "/bin/sh"
+      #["-c", "printf 'native worker failed\n' >&2; exit 7"]
+    discard <| ExecutionWorkflow.runBinaryForJson worker id token
     pure none
   catch e => pure (some e.toString)
   expect "a nonzero worker exit must throw with its exit code and stderr"
@@ -302,9 +304,10 @@ private def checkStderrDrain (cancel : Bool) : IO Unit := IO.FS.withTempDir fun 
     (if cancel then "exec sleep 30\n" else "exit 7\n")
   let run ← IO.asTask (prio := .dedicated) do
     try
-      ExecutionWorkflow.runBinaryForJson "/bin/sh"
+      let worker ← ExecutionWorkflow.compiledBinaryProcess {} "/bin/sh"
         #["-c", script, "worker", started.toString, release.toString,
-          (toJson lateProgress).compress, emitted.toString] id token
+          (toJson lateProgress).compress, emitted.toString]
+      ExecutionWorkflow.runBinaryForJson worker id token
     finally
       ExecutionWorkflow.endRunIfCancelled token id
   try
