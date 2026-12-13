@@ -75,6 +75,16 @@ private unsafe def evalJsonComputationUnsafe (expr : Expr) : TermElabM (IO Json)
 @[implemented_by evalJsonComputationUnsafe]
 opaque evalJsonComputation (expr : Expr) : TermElabM (IO Json)
 
+/-- The display result and an optional observation of the typed result. -/
+abbrev InterpretedResult := Json × Option Json
+
+private unsafe def evalInterpretedComputationUnsafe (expr : Expr) : TermElabM (IO InterpretedResult) :=
+  Meta.evalExpr (IO InterpretedResult) (mkApp (mkConst ``IO) (mkConst ``InterpretedResult)) expr
+
+/-- Evaluate a model check with a separate typed-result observation. -/
+@[implemented_by evalInterpretedComputationUnsafe]
+opaque evalInterpretedComputation (expr : Expr) : TermElabM (IO InterpretedResult)
+
 /-- Status of the model checker compilation process for a single model. -/
 inductive Status
   | inProgress (instanceId : Nat) (buildDir : System.FilePath)

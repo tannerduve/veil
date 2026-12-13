@@ -20,6 +20,17 @@ inductive ModelCheckingMode where
   | default
   deriving Repr, DecidableEq
 
+/-- The exact interpreted run that delivered a result, whether or not replay found a witness. -/
+structure SettledObservation where
+  instanceId : Nat
+  payload : Option Json
+
+/-- A pure observation of a typed result. The caller supplies a fresh mailbox and reads it
+after joining the command's snapshot. -/
+structure InterpretedObservation where
+  observe : Term
+  settled : IO.Ref (Option SettledObservation)
+
 /-- Context for model checking operations. Bundles common parameters to reduce duplication. -/
 private structure ExecutionContext where
   stx : Syntax
@@ -308,16 +319,30 @@ private def runBinaryForJson (process : IO.Process.SpawnArgs)
     throw <| IO.userError s!"Binary exited with code {exitCode}{if stderr.isEmpty then "" else s!"\n{stderr}"}"
   return some (Json.parse stdout |>.toOption.getD (errorJson s!"Failed to parse output: {stdout.take 500}"))
 
+private def elaborateInterpretedTerm (resultExpr : Term) (evaluate : Expr → TermElabM α) :
+    CommandElabM α := do
+  trace[veil.desugar] "{resultExpr}"
+  liftTermElabM <| Term.withoutErrToSorry do
+    evaluate (← elabTermForExecution resultExpr)
+
 /-- Elaborate the interpreted mode computation. Must be called synchronously. -/
 private def elaborateInterpretedComputation (instanceId : Nat) (callExpr : Term)
     (parallelCfg : Option ModelChecker.ParallelConfig) : CommandElabM (IO Lean.Json) := do
   let resultExpr ← `(do
     let some refs ← Veil.ModelChecker.Concrete.getProgressRefs $(quote instanceId) | pure Lean.Json.null
     Lean.toJson <$> $callExpr ($(quote parallelCfg)) ($(quote instanceId)) refs.cancelToken pure)
-  trace[veil.desugar] "{resultExpr}"
-  liftTermElabM <| Term.withoutErrToSorry do
-    let expr ← elabTermForExecution resultExpr
-    ModelChecker.Compilation.evalJsonComputation expr
+  elaborateInterpretedTerm resultExpr ModelChecker.Compilation.evalJsonComputation
+
+private def elaborateObservedComputation (instanceId : Nat) (callExpr : Term)
+    (parallelCfg : Option ModelChecker.ParallelConfig) (observe : Term) :
+    CommandElabM (IO ModelChecker.Compilation.InterpretedResult) := do
+  let resultExpr ← `(show IO (Lean.Json × Option Lean.Json) from do
+    let some refs ← Veil.ModelChecker.Concrete.getProgressRefs $(quote instanceId) |
+      pure (Lean.Json.null, Option.none)
+    let result ← ($callExpr ($(quote parallelCfg)) ($(quote instanceId)) refs.cancelToken pure)
+    let cancelled ← refs.cancelToken.isSet
+    pure (Lean.toJson result, if cancelled then none else $observe result))
+  elaborateInterpretedTerm resultExpr ModelChecker.Compilation.evalInterpretedComputation
 
 /-- Log model checking result. -/
 private def logModelCheckResult (kind : TraceDisplay.ResultKind) (stx : Syntax)
@@ -346,7 +371,8 @@ private def handleModelCheckError (ctx : ExecutionContext) (e : Exception) : Com
   ModelChecker.Concrete.finishProgress ctx.instanceId json
 
 /-- Finish model checking with a successful result. -/
-private def finishWithResult (ctx : ExecutionContext) (json : Json) : CommandElabM Unit := do
+private def finishWithResult (ctx : ExecutionContext) (json : Json)
+    (afterSettlement : BaseIO Unit := pure ()) : CommandElabM Unit := do
   if resultWasCancelled json then
     ModelChecker.Concrete.cancelProgress ctx.instanceId json
     return
@@ -358,6 +384,7 @@ private def finishWithResult (ctx : ExecutionContext) (json : Json) : CommandEla
   let json := if json matches .obj _ && !ctx.sources.isNull then json.setObjVal! "sources" ctx.sources else json
   logModelCheckResult ctx.resultKind ctx.stx json
   ModelChecker.Concrete.finishProgress ctx.instanceId json
+  afterSettlement
 
 /-- Run the compiled binary and log the result. -/
 private def runBinaryAndLogResult (ctx : ExecutionContext) (buildFolder : System.FilePath)
@@ -426,13 +453,20 @@ private def compileModel (sourceFile : String) (callExpr : Term)
   return some buildFolder
 
 /-- Handle interpreted mode: evaluate and display results directly. -/
-private def runInterpreted (ctx : ExecutionContext) (callExpr : Term) : CommandElabM Unit := do
-  let ioComputation ← elaborateInterpretedComputation ctx.instanceId callExpr ctx.parallelCfg
+private def runInterpreted (ctx : ExecutionContext) (callExpr : Term)
+    (observation : Option InterpretedObservation) : CommandElabM Unit := do
+  let ioComputation ← match observation with
+    | some observer => elaborateObservedComputation ctx.instanceId callExpr ctx.parallelCfg observer.observe
+    | none => do
+      let compute ← elaborateInterpretedComputation ctx.instanceId callExpr ctx.parallelCfg
+      pure ((fun json => (json, none)) <$> compute)
   let computation ← Command.wrapAsyncAsSnapshot (fun () => do
     try
       if ← checkCancelled ctx.cancelToken ctx.instanceId then return
-      let json ← IO.ofExcept (← ioComputation.toIO')
-      finishWithResult ctx json
+      let (json, observed) ← IO.ofExcept (← ioComputation.toIO')
+      finishWithResult ctx json do
+        if let some observer := observation then
+          observer.settled.set (some { instanceId := ctx.instanceId, payload := observed })
     catch e : Exception =>
       handleModelCheckError ctx e
     finally
@@ -702,15 +736,20 @@ def run (command : ModelChecker.Compilation.CompiledCommandSpec)
     (mode : ModelCheckingMode) (callExpr : Term)
     (initialProgress : ModelChecker.Concrete.ProgressDetails)
     (parallelCfg : Option ModelChecker.ParallelConfig := none)
-    (extractMs : Nat := 0) : CommandElabM Unit := do
-  if veil.modelChecker.irOnly.get (← getOptions) then
+    (extractMs : Nat := 0) (observation : Option InterpretedObservation := none) : CommandElabM Unit := do
+  let opts ← getOptions
+  let irOnly := veil.modelChecker.irOnly.get opts
+  let buildOnly := veil.modelChecker.buildOnly.get opts
+  if observation.isSome && (mode != .interpreted || buildOnly || irOnly) then
+    throwErrorAt stx "A typed observation requires an explicit interpreted run."
+  if irOnly then
     return ← runIROnly command stx callExpr
-  if veil.modelChecker.buildOnly.get (← getOptions) then
+  if buildOnly then
     return ← runBuildOnly command stx callExpr extractMs
   let mode := if (← liftIO isVeilOnlineEnv) then .interpreted else mode
   let ctx ← allocExecutionContext mod stx parallelCfg kind initialProgress
   match mode with
-  | .interpreted => runInterpreted ctx callExpr
+  | .interpreted => runInterpreted ctx callExpr observation
   | .compiled => runCompiled command ctx callExpr
   | .default => runWithHandoff command ctx callExpr
 

@@ -803,6 +803,7 @@ private def elabExecutionCommand {α : Type} (cmdName : String) (traceClass : Na
     (kind : TraceDisplay.ResultKind) (elabConfig : Syntax → CommandElabM α)
     (assumptionsHoldByIndex : Nat)
     (mkCall : ExecutionCallCommandContext α → CommandElabM (Term × Option ModelChecker.ParallelConfig))
+    (observation : Option ExecutionWorkflow.InterpretedObservation := none)
     : CommandElab := fun stx => withStreamingInfo stx do
   -- Use dynamic trace class name for detailed profiling
   withTraceNode traceClass (fun _ => return s!"#{cmdName}") do
@@ -836,7 +837,7 @@ private def elabExecutionCommand {α : Type} (cmdName : String) (traceClass : Na
       | .simulate => .simulation {}
       | _ => .modelCheck { allActionLabels := executable.actionLabels.toList }
     ExecutionWorkflow.run { name := cmdName, actionLabels := executable.actionLabels.toList } kind mod stx
-      mode callExpr initialProgress parallelCfg extractMs
+      mode callExpr initialProgress parallelCfg extractMs observation
 
 /-- Shared elaboration of the build commands, which build the binary of an execution command for
 module `modId`, typically from another file, without running it. -/
@@ -888,10 +889,11 @@ def elabModelCheckBuild : CommandElab := fun stx => do
     mkModelCheckerCall ecctx.executable commandCfg.toModelCheckerConfig commandCfg.fingerprintType
       commandCfg.seenSet ecctx.instantiation ecctx.theory
 
-@[command_elab Veil.modelCheck, incremental]
-def elabModelCheck : CommandElab :=
+/-- Elaborate a model check with an optional typed observation for a trusted command elaborator.
+The observer has type `ModelCheckingResult ρ σ κ σₕ → Option Json` for the instantiated model. -/
+def elabModelCheckWithObservation (observation : Option ExecutionWorkflow.InterpretedObservation) : CommandElab :=
   elabExecutionCommand "model_check" `veil.perf.elaborator.modelCheck .modelCheck
-    (fun stx => elabModelCheckCommandConfig stx[4]) 5 fun ecctx => do
+    (fun stx => elabModelCheckCommandConfig stx[4]) 5 (observation := observation) fun ecctx => do
     let commandCfg := ecctx.config
     let config := commandCfg.toModelCheckerConfig
     -- Resolve parallelCfg: sequential flag takes precedence, otherwise default to parallel
@@ -901,6 +903,9 @@ def elabModelCheck : CommandElab :=
       | false, none => pure (some (← defaultParallelConfig (← getOptions)))
     let callExpr ← mkModelCheckerCall ecctx.executable config commandCfg.fingerprintType commandCfg.seenSet ecctx.instantiation ecctx.theory
     return (callExpr, parallelCfg)
+
+@[command_elab Veil.modelCheck, incremental]
+def elabModelCheck : CommandElab := elabModelCheckWithObservation none
 
 /-- Resolve simulation bounds from command syntax and options, and choose a seed. -/
 private def elabSimulateCommandConfig (cfgStx : Syntax)
