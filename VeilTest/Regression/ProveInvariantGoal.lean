@@ -16,6 +16,8 @@ invariant [«true»] r N ∨ ¬ r N
 #gen_spec
 
 -- Check the user-facing text, including all the hidden module binders.
+-- The compact stubs are opt-in here.
+set_option veil.verifier.goalCommandStubs true in
 open Lean in
 run_cmd do
   let mgr ← Veil.Verifier.readVCManager

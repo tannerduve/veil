@@ -228,9 +228,19 @@ def VCManager.findPrimaryVC (mgr : VCManager VCMetaT ResultT) (vcId : VCId) : Op
       return some primaryId
   return none
 
+/-- Whether an undischarged induction VC's stub is the compact
+`prove_veil_invariant_goal` command (upstream's default) or, as Veil 02791b2d printed it,
+the `@[veil]` theorem with the VC's full statement, which clients can use to create
+standalone goal files. -/
+register_option veil.verifier.goalCommandStubs : Bool := {
+  defValue := false
+  descr := "print an undischarged induction VC's stub as a `prove_veil_invariant_goal` \
+    command rather than as the `@[veil]` theorem that states the VC"
+}
+
 /-- Generate an interactive proof stub, or the successful discharger's theorem. -/
 def mkTheoremText (vc : VerificationCondition VCMetadata ResultT) : CoreM String := do
-  if vc.successful.isNone then
+  if vc.successful.isNone && veil.verifier.goalCommandStubs.get (← getOptions) then
     if let .induction metadata := vc.metadata then
       let action ← Lean.PrettyPrinter.ppTerm (mkIdent metadata.action)
       let property ← Lean.PrettyPrinter.ppTerm (mkIdent metadata.property)

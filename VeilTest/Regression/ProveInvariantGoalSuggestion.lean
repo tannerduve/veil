@@ -11,6 +11,8 @@ invariant [bounded] x ≤ 10
 
 -- No custom solver is installed, so the arithmetic invariant VCs fail.
 set_option veil.solver "custom"
+-- The compact stubs are opt-in here.
+set_option veil.verifier.goalCommandStubs true
 #gen_spec
 
 -- Ignore the expected solver errors and check the complete insertion suggestion.
